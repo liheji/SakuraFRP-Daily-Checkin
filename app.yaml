@@ -1,0 +1,168 @@
+# ==============================================================================
+# 白虎面板应用规范定义文件 (Baihu Application Specification v1)
+# 应用标识: sakurafrp-daily-checkin
+# ==============================================================================
+spec_version: v1
+id: sakurafrp-daily-checkin
+name: SakuraFRP 每日自动签到
+version: 1.1.1
+author: liheji
+category: 福利签到
+template:
+  - tag: SakuraFRP
+  - mise_languages: "python@3.12"
+description: >-
+  使用 Playwright 通过远程 Chromium CDP 登录 SakuraFRP 并完成每日签到；验证码使用
+  OpenAI 兼容接口（默认 Gemini）识别，支持九宫格整图识别、逐格兜底与多轮重试。
+  容器内仅安装 Python 依赖，不执行 playwright install，直接连接远程 Chromium。
+homepage: https://github.com/liheji/SakuraFRP-Daily-Checkin
+schedule_opts:
+  schedule: 0 0 8 * * *
+  random_range: 0
+  timeout: 30
+  retry_count: 2
+  retry_interval: 120
+sources:
+  - id: main
+    source_type: git
+    source_url: https://github.com/liheji/SakuraFRP-Daily-Checkin.git
+    branch: baihu
+    path: ''
+    single_file: false
+    proxy: ghproxy
+    target_path: main
+setup:
+  check: |
+    mise exec {mise_languages} -- "{app_dir}/main/.venv/bin/python" -c "import sys, openai, playwright, PIL, dotenv, pytweening, numpy, captcha_recognizer; assert sys.version_info >= (3, 12)"
+  install: |
+    set -e
+    mise install {mise_languages}
+    cd "{app_dir}/main"
+    rm -rf .venv
+    mise exec {mise_languages} -- python -m venv .venv
+    if ! .venv/bin/python -m pip install --no-cache-dir \
+      -i https://mirrors.aliyun.com/pypi/simple/ \
+      -r requirements.txt; then
+      echo ">> 阿里云镜像安装失败，改用清华镜像重试..."
+      .venv/bin/python -m pip install --no-cache-dir \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple \
+        -r requirements.txt
+    fi
+env_schema:
+  - key: SAKURA_USERNAME
+    label: SakuraFRP 用户名
+    type: secret
+    required: true
+    description: SakuraFRP 登录用户名；同时配置用户名和密码时优先于 account.txt。
+    placeholder: 请输入 SakuraFRP 用户名
+  - key: SAKURA_PASSWORD
+    label: SakuraFRP 密码
+    type: secret
+    required: true
+    description: SakuraFRP 登录密码；与用户名同时配置时优先于 account.txt。
+    placeholder: 请输入 SakuraFRP 密码
+  - key: AI_API_KEY
+    label: AI API Key
+    type: secret
+    required: true
+    description: OpenAI 兼容接口的 API Key；使用 Gemini 时可在 Google AI Studio 获取。
+    placeholder: 请输入 API Key
+  - key: AI_BASE_URL
+    label: OpenAI 兼容接口地址
+    type: string
+    required: false
+    default: https://generativelanguage.googleapis.com/v1beta/openai/
+    description: 默认使用 Gemini 的 OpenAI 兼容端点；网络受限时可改为可访问的中转地址。
+    placeholder: https://generativelanguage.googleapis.com/v1beta/openai/
+  - key: AI_MODEL_VISION
+    label: 视觉模型
+    type: string
+    required: false
+    default: gemini-3.8-flash
+    description: 用于识别验证码图片的视觉模型。
+    placeholder: gemini-3.8-flash
+  - key: AI_MODEL_VISION_FALLBACK
+    label: 视觉备用模型
+    type: string
+    required: false
+    default: gemini-3.5-flash-lite
+    description: 主视觉模型返回 429、503 或模型繁忙时自动切换的备用模型。
+    placeholder: gemini-3.5-flash-lite
+  - key: AI_MODEL_TEXT
+    label: 文本模型
+    type: string
+    required: false
+    default: gemini-3.8-flash
+    description: 用于验证码逐格结果语义裁决的文本模型。
+    placeholder: gemini-3.8-flash
+  - key: AI_TIMEOUT_SECONDS
+    label: 单次 AI 请求超时（秒）
+    type: number
+    required: false
+    default: 60
+    description: 单次 AI 请求的超时时间，单位为秒。
+    placeholder: '60'
+  - key: AI_CALL_MAX_RETRIES
+    label: AI 调用重试次数
+    type: number
+    required: false
+    default: 2
+    description: 网络抖动或限流时单次 AI 调用的重试次数。
+    placeholder: '2'
+  - key: AI_CELL_WORKERS
+    label: 逐格识别并发数
+    type: number
+    required: false
+    default: 3
+    description: 九宫格逐格识别并发数，建议 2-4，过高容易触发限流。
+    placeholder: '3'
+  - key: BROWSER_CDP_URL
+    label: 远程浏览器 CDP 地址
+    type: string
+    required: true
+    description: >-
+      远程 Chromium 的 CDP 地址，例如 http://192.168.5.60:9222。容器内只安装 Python
+      依赖、不执行 playwright install，运行时通过 CDP 连接该浏览器；CDP 模式下忽略 HTTP_PROXY。
+    placeholder: http://192.168.5.60:9222
+  - key: USE_STATE_CACHE
+    label: 复用登录态缓存
+    type: boolean
+    required: false
+    default: false
+    description: 是否复用 state.json 登录态缓存；建议关闭，避免历史会话导致账号或流量状态误判。
+  - key: CAPTCHA_EXTRA_ROUND_ENABLED
+    label: 启用验证码额外重试轮
+    type: boolean
+    required: false
+    default: true
+    description: 验证码基础尝试失败后，是否追加一轮验证码尝试。
+  - key: CAPTCHA_EXTRA_ROUND_ATTEMPTS
+    label: 验证码额外重试次数
+    type: number
+    required: false
+    default: 2
+    description: 额外轮追加的尝试次数，建议 1-3。
+    placeholder: '2'
+sync_rules:
+  defaults:
+    timeout: 30
+    retry_count: 0
+    retry_interval: 0
+    work_dir: '{app_dir}/main'
+    language: '{mise_languages}'
+  tasks:
+    - id: daily
+      name: SakuraFRP 每日自动签到
+      source: main
+      language: '{mise_languages}'
+      command: .venv/bin/python main.py --both
+      default_cron: 0 0 8 * * *
+      enabled: true
+scenarios:
+  - id: standard
+    name: 每日自动签到
+    description: 每天 08:00 自动执行登录、签到与 AI 验证码识别；默认启用。
+    default: true
+    task_presets:
+      daily:
+        enabled: true

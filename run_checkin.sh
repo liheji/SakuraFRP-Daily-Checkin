@@ -103,15 +103,6 @@ if [ "$CURRENT_HOUR" = "$RANDOM_HOUR" ] && [ "$CURRENT_MIN" = "$RANDOM_MIN" ]; t
     EXIT_CODE=1
     ATTEMPT=1
     while [ "$ATTEMPT" -le "$MAX_RETRIES" ]; do
-        export CHECKIN_CURRENT_ATTEMPT="$ATTEMPT"
-        export CHECKIN_TOTAL_ATTEMPTS="$MAX_RETRIES"
-
-        if [ "$ATTEMPT" -lt "$MAX_RETRIES" ]; then
-            export SUPPRESS_FAIL_EMAIL=true
-        else
-            export SUPPRESS_FAIL_EMAIL=false
-        fi
-
         echo "[INFO] 开始第 ${ATTEMPT}/${MAX_RETRIES} 轮签到尝试..."
 
         # 执行Python脚本

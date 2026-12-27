@@ -5,10 +5,13 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
-from zhipuai import ZhipuAI
+from openai import OpenAI
 
 # 加载环境变量
 load_dotenv()
+
+# 默认使用 Gemini 的 OpenAI 兼容端点，可通过 AI_BASE_URL 切换任意兼容服务
+DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
 # 题目名称中常见的前缀噪声（模型偶尔会返回整句话）
 _TARGET_PREFIX_PATTERN = re.compile(
@@ -16,8 +19,11 @@ _TARGET_PREFIX_PATTERN = re.compile(
 )
 _TARGET_QUANTIFIER_PATTERN = re.compile(r'^(一个|一只|一张|一把|一条|一台|一辆|一双|一部|一副)')
 
-# 触发切换备用模型的错误特征：429（限流）、1305（模型繁忙）等
-_BUSY_ERROR_KEYWORDS = ("429", "1305", "rate limit", "too many requests", "overload", "繁忙", "限流")
+# 触发切换备用模型的错误特征：429（限流）、503（服务不可用）、1305（模型繁忙）等
+_BUSY_ERROR_KEYWORDS = (
+    "429", "503", "1305", "rate limit", "too many requests", "overload",
+    "resource_exhausted", "unavailable", "繁忙", "限流",
+)
 
 
 def is_model_busy_error(err):
@@ -52,15 +58,16 @@ def clean_target_name(text):
 
 
 class AIService:
-    """AI服务类，封装所有AI调用逻辑"""
+    """AI服务类，通过 OpenAI 兼容接口封装所有AI调用逻辑"""
 
     def __init__(self):
         """初始化AI服务，从环境变量读取配置"""
-        self.api_key = os.getenv("ZHIPU_API_KEY", "")
-        self.model_vision = os.getenv("ZHIPU_MODEL_VISION", "glm-4.6v-flash")
-        # 视觉备用模型：主模型限流/繁忙（429、1305）时自动切换
-        self.model_vision_fallback = os.getenv("ZHIPU_MODEL_VISION_FALLBACK", "glm-4v-flash")
-        self.model_text = os.getenv("ZHIPU_MODEL_TEXT", "glm-4.7-flash")
+        self.api_key = os.getenv("AI_API_KEY", "").strip()
+        self.base_url = os.getenv("AI_BASE_URL", "").strip() or DEFAULT_BASE_URL
+        self.model_vision = os.getenv("AI_MODEL_VISION", "gemini-3.8-flash")
+        # 视觉备用模型：主模型限流/繁忙（429、503 等）时自动切换
+        self.model_vision_fallback = os.getenv("AI_MODEL_VISION_FALLBACK", "gemini-3.5-flash-lite")
+        self.model_text = os.getenv("AI_MODEL_TEXT", "gemini-3.8-flash")
 
         try:
             self.max_retries = max(0, int(os.getenv("AI_CALL_MAX_RETRIES", "2").strip()))
@@ -72,16 +79,26 @@ class AIService:
         except Exception:
             self.cell_workers = 3
 
-        if not self.api_key:
-            raise ValueError("未找到ZHIPU_API_KEY环境变量，请在.env文件中配置")
+        try:
+            self.timeout = max(1.0, float(os.getenv("AI_TIMEOUT_SECONDS", "60").strip()))
+        except Exception:
+            self.timeout = 60.0
 
-        self.client = ZhipuAI(api_key=self.api_key)
+        if not self.api_key:
+            raise ValueError("未找到 AI_API_KEY 环境变量，请在 .env 文件中配置")
+
+        self.client = OpenAI(
+            api_key=self.api_key,
+            base_url=self.base_url,
+            timeout=self.timeout,
+            max_retries=0,
+        )
 
     # ---------------- 基础调用 ----------------
     def _chat(self, model, messages, fallback_model=None):
         """带重试的对话调用，返回纯文本；失败返回空串。
 
-        主模型遇到限流/模型繁忙（429、1305 等）时不再空转重试，立即切备用模型；
+        主模型遇到限流/模型繁忙（429、503 等）时不再空转重试，立即切备用模型；
         其它错误在主模型重试耗尽后也会兜底切到备用模型。
         """
         models = [model]
@@ -125,7 +142,7 @@ class AIService:
             return None
 
     def call_vision(self, image_bytes, prompt):
-        """调用智谱多模态模型，image_bytes 支持单张图或图片列表"""
+        """调用 OpenAI 兼容的多模态模型，image_bytes 支持单张图或图片列表"""
         images = image_bytes if isinstance(image_bytes, (list, tuple)) else [image_bytes]
         content = [{"type": "text", "text": prompt}]
         for img in images:

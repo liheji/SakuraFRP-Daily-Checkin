@@ -7,7 +7,6 @@ import re
 import json
 import argparse
 import traceback
-import socket
 from pathlib import Path
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
@@ -32,9 +31,9 @@ target_url = f"https://{domain}/user/"
 ACCOUNT_FILE = BASE_DIR / "account.txt"  
 STATE_FILE = BASE_DIR / "state.json"     
 SUCCESS_SCREENSHOT = BASE_DIR / "checkin.png"
-ALERT_STATE_FILE = BASE_DIR / "alert_state.json"
 
-ALREADY_SIGNED_TEXT = "今天已经签到过啦"       
+ALREADY_SIGNED_TEXT = "今日已签到"
+LEGACY_ALREADY_SIGNED_TEXT = "今天已经签到过啦"
 SIGNED_ANCESTOR_LEVELS = 3                
 
 # ---------------- 工具函数 ----------------
@@ -44,10 +43,18 @@ def load_file_content(path: Path):
     return path.read_text(encoding="utf-8").strip()
 
 def load_username_password(path: Path):
+    # 优先读取环境变量（便于 Docker / 面板部署），未配置时回退 account.txt
+    env_username = os.getenv("SAKURA_USERNAME", "").strip()
+    env_password = os.getenv("SAKURA_PASSWORD", "").strip()
+    if env_username or env_password:
+        if not env_username or not env_password:
+            raise ValueError("SAKURA_USERNAME 和 SAKURA_PASSWORD 需同时配置")
+        return env_username, env_password
+
     content = load_file_content(path)
     lines = [l.strip() for l in content.splitlines() if l.strip()]
     if len(lines) < 2:
-        raise ValueError("account.txt 格式错误：需两行分别存放用户名和密码")
+        raise ValueError("account.txt 格式错误：需两行分别存放用户名和密码，或通过 SAKURA_USERNAME / SAKURA_PASSWORD 环境变量配置")
     return lines[0], lines[1]
 
 def clean_old_logs(base_dir: Path, days: int = 30):
@@ -180,173 +187,10 @@ def get_reward_traffic_bytes_from_page(page, logger=None):
                 return bytes_value
     return None
 
-def get_local_ip():
-    """获取本机对外出口IP（局域网IP）"""
-    try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            sock.connect(("8.8.8.8", 80))
-            ip = sock.getsockname()[0]
-            return ip
-        finally:
-            sock.close()
-    except Exception:
-        return "unknown"
-
 def env_flag(name, default="false"):
     """读取布尔型环境变量"""
     return os.getenv(name, default).strip().lower() in ("1", "true", "yes", "on")
 
-
-def get_notify_policy():
-    """邮件通知策略
-
-    - none:         从不发送
-    - failure_only: 仅最终失败时发送（默认，日常成功不打扰）
-    - change:       最终失败 + 本次新签到成功（跳过"今日已签到"这类无变化场景）
-    - all:          每次运行都发送（旧行为）
-    """
-    policy = os.getenv("EMAIL_NOTIFY_POLICY", "failure_only").strip().lower()
-    if policy not in ("none", "failure_only", "change", "all"):
-        policy = "failure_only"
-    return policy
-
-
-# 单次运行只允许发出一封邮件，避免"失败邮件 + 告警邮件"重复轰炸
-_email_sent_in_run = False
-
-
-def send_email_notification(subject, contents, logger=None, allow_duplicate=False):
-    """发送邮件通知的通用函数"""
-    global _email_sent_in_run
-
-    enabled = env_flag("EMAIL_NOTIFY_ENABLED")
-    if not enabled:
-        return False
-
-    if get_notify_policy() == "none":
-        if logger:
-            logger.log_debug("邮件策略为 none，跳过发送")
-        return False
-
-    if _email_sent_in_run and not allow_duplicate:
-        msg = "本次运行已发送过邮件，跳过重复通知"
-        print(f"[INFO] {msg}")
-        if logger:
-            logger.log_debug(msg)
-        return False
-
-    smtp_user = os.getenv("EMAIL_SMTP_USER", "").strip()
-    smtp_password = os.getenv("EMAIL_SMTP_PASSWORD", "").strip()
-    smtp_host = os.getenv("EMAIL_SMTP_HOST", "smtp.qq.com").strip() or "smtp.qq.com"
-    to_raw = os.getenv("EMAIL_TO", smtp_user).strip()
-    to_list = [x.strip() for x in to_raw.split(",") if x.strip()]
-
-    if not smtp_user or not smtp_password or not to_list:
-        msg = "邮件通知已启用，但 SMTP 配置不完整（EMAIL_SMTP_USER / EMAIL_SMTP_PASSWORD / EMAIL_TO）"
-        print(f"[WARNING] {msg}")
-        if logger:
-            logger.log_error(msg)
-        return False
-
-    try:
-        import yagmail
-        yagmail.SMTP(
-            user=smtp_user,
-            password=smtp_password,
-            host=smtp_host,
-        ).send(
-            to=to_list,
-            subject=subject,
-            contents=contents,
-        )
-        _email_sent_in_run = True
-        print(f"[INFO] 邮件通知已发送: {', '.join(to_list)}")
-        if logger:
-            logger.log_info(f"邮件通知已发送: {', '.join(to_list)}")
-        return True
-    except Exception as e:
-        print(f"[ERROR] 邮件发送失败: {e}")
-        if logger:
-            logger.log_exception(type(e).__name__, str(e), traceback.format_exc())
-        return False
-
-def load_alert_state():
-    """读取连续失败告警状态"""
-    default_state = {"consecutive_failures": 0, "last_alerted_failures": 0}
-    try:
-        if ALERT_STATE_FILE.exists():
-            data = json.loads(ALERT_STATE_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return {
-                    "consecutive_failures": int(data.get("consecutive_failures", 0)),
-                    "last_alerted_failures": int(data.get("last_alerted_failures", 0)),
-                }
-    except Exception:
-        pass
-    return default_state
-
-def save_alert_state(state):
-    """保存连续失败告警状态"""
-    try:
-        ALERT_STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
-
-def update_failure_alert_state(success, reason="", logger=None):
-    """更新连续失败计数并在达到阈值时发送告警邮件
-
-    注意：告警邮件与失败邮件共用单次运行的发送额度，
-    已发过失败邮件时这里不会再发第二封。
-    """
-    alert_enabled = env_flag("FAIL_ALERT_ENABLED", "true")
-    threshold_str = os.getenv("FAIL_ALERT_THRESHOLD", "2").strip()
-    try:
-        threshold = max(1, int(threshold_str))
-    except Exception:
-        threshold = 2
-
-    state = load_alert_state()
-
-    if success:
-        if state.get("consecutive_failures", 0) > 0 and logger:
-            logger.log_info(f"连续失败计数已清零（原值: {state.get('consecutive_failures', 0)}）")
-        state["consecutive_failures"] = 0
-        state["last_alerted_failures"] = 0
-        save_alert_state(state)
-        return
-
-    state["consecutive_failures"] = int(state.get("consecutive_failures", 0)) + 1
-    current_failures = state["consecutive_failures"]
-    save_alert_state(state)
-
-    if logger:
-        logger.log_error(f"本次运行失败，连续失败次数: {current_failures}")
-
-    should_alert = (
-        alert_enabled
-        and current_failures >= threshold
-        and current_failures > int(state.get("last_alerted_failures", 0))
-    )
-
-    if not should_alert:
-        return
-
-    subject = f"[告警] SakuraFRP 连续失败 {current_failures} 次 - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
-    contents = (
-        f"SakuraFRP 自动签到连续失败告警。\n\n"
-        f"连续失败次数：{current_failures}\n"
-        f"告警阈值：{threshold}\n"
-        f"失败原因：{reason or '未知'}\n"
-        f"时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-        f"主机：{os.uname().nodename if hasattr(os, 'uname') else 'unknown'}\n"
-        f"IP：{get_local_ip()}\n"
-        f"日志目录：{BASE_DIR / 'logs'}"
-    )
-
-    if send_email_notification(subject, contents, logger=logger):
-        state["last_alerted_failures"] = current_failures
-        save_alert_state(state)
 
 def goto_with_retry(page, url, logger=None, attempts=3):
     """访问页面并在超时时自动重试，降低网络抖动影响"""
@@ -389,61 +233,6 @@ def capture_locator_screenshot(locator, logger=None, name="元素", attempts=3, 
     if last_error:
         raise last_error
     raise RuntimeError(f"{name}截图失败")
-
-def send_success_email(
-    logger=None,
-    before_traffic_bytes=None,
-    reward_traffic_bytes=None,
-    after_traffic_bytes=None,
-    account_name="unknown",
-):
-    """签到成功（含已签到）后发送邮件通知"""
-    subject = f"SakuraFRP 签到成功通知 - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
-    before_text = format_traffic(before_traffic_bytes)
-    reward_text = format_traffic(reward_traffic_bytes)
-    after_text = format_traffic(after_traffic_bytes)
-    host_name = os.uname().nodename if hasattr(os, "uname") else "unknown"
-    local_ip = get_local_ip()
-    log_file_path = str(logger.log_file) if logger and getattr(logger, "log_file", None) else str(BASE_DIR / "logs")
-    contents = (
-        f"签到任务执行成功（包括“今日已签到”状态）。\n\n"
-        f"账号：{account_name}\n"
-        f"签到前剩余流量：{before_text}\n"
-        f"本次签到获得流量：{reward_text}\n"
-        f"签到后剩余流量：{after_text}\n\n"
-        f"时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-        f"主机：{host_name}\n"
-        f"IP：{local_ip}\n"
-        f"日志文件：{log_file_path}"
-    )
-
-    send_email_notification(subject, contents, logger=logger)
-
-def send_failure_email(reason, logger=None, account_name="unknown"):
-    """最终失败后发送邮件通知"""
-    subject = f"[失败] SakuraFRP 签到失败通知 - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
-    host_name = os.uname().nodename if hasattr(os, "uname") else "unknown"
-    local_ip = get_local_ip()
-    log_file_path = str(logger.log_file) if logger and getattr(logger, "log_file", None) else str(BASE_DIR / "logs")
-
-    current_attempt = os.getenv("CHECKIN_CURRENT_ATTEMPT", "")
-    total_attempts = os.getenv("CHECKIN_TOTAL_ATTEMPTS", "")
-    attempt_text = ""
-    if current_attempt and total_attempts:
-        attempt_text = f"重试轮次：{current_attempt}/{total_attempts}\n"
-
-    contents = (
-        f"SakuraFRP 自动签到最终失败。\n\n"
-        f"账号：{account_name}\n"
-        f"失败原因：{reason or '未知'}\n"
-        f"{attempt_text}"
-        f"时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-        f"主机：{host_name}\n"
-        f"IP：{local_ip}\n"
-        f"日志文件：{log_file_path}"
-    )
-
-    send_email_notification(subject, contents, logger=logger)
 
 # ---------------- 使用专业库识别缺口 ----------------
 def identify_gap_with_library(bg_img_bytes, logger=None):
@@ -1508,7 +1297,10 @@ def solve_geetest_slider(page, ai_service, logger=None):
 # ---------------- 主逻辑 ----------------
 def find_signed_text_locator(page, timeout=3000):
     try:
-        loc = page.get_by_text(ALREADY_SIGNED_TEXT).first
+        signed_pattern = re.compile(
+            f"{re.escape(ALREADY_SIGNED_TEXT)}|{re.escape(LEGACY_ALREADY_SIGNED_TEXT)}"
+        )
+        loc = page.get_by_text(signed_pattern).first
         if loc.is_visible(timeout=timeout):
             # 防止误判：如果“点击这里签到”按钮可见，则应视为未签到
             try:
@@ -1554,7 +1346,7 @@ def is_checkin_completed(page, logger=None):
         body_text = ""
 
     # 必须是明确成功关键词，避免公告等文本误触发
-    success_keywords = ["签到成功", "今天已经签到过啦"]
+    success_keywords = ["签到成功", "今天已经签到过啦", "今日已签到"]
     has_success_kw = any(k in body_text for k in success_keywords)
 
     # 奖励文案需带流量单位才视为成功
@@ -1631,7 +1423,6 @@ def main():
         print(f"[ERROR] {error_msg}")
         if logger:
             logger.log_error(error_msg)
-        update_failure_alert_state(False, error_msg, logger)
         return 1
     
     # 加载账号信息
@@ -1642,7 +1433,6 @@ def main():
         print(f"[ERROR] {error_msg}")
         if logger:
             logger.log_error(error_msg)
-        update_failure_alert_state(False, error_msg, logger)
         return 1
 
     with sync_playwright() as p:
@@ -1651,8 +1441,21 @@ def main():
 
         # 从环境变量读取代理配置（可选）
         proxy_url = os.getenv("HTTP_PROXY") or os.getenv("http_proxy")
-        
-        if proxy_url:
+        # 远程浏览器 CDP 地址（可选，如 Browserless / 开启远程调试的 Chromium）
+        cdp_url = (os.getenv("BROWSER_CDP_URL") or "").strip()
+        is_cdp_mode = bool(cdp_url)
+
+        if cdp_url:
+            print(f"[INFO] 使用远程浏览器 CDP: {cdp_url}")
+            if logger:
+                logger.log_info(f"使用远程浏览器 CDP: {cdp_url}")
+            if proxy_url:
+                msg = "CDP 模式下忽略 HTTP_PROXY，请在远程浏览器侧配置代理"
+                print(f"[WARNING] {msg}")
+                if logger:
+                    logger.log_info(msg)
+            browser = p.chromium.connect_over_cdp(cdp_url, timeout=30000)
+        elif proxy_url:
             print(f"[INFO] 使用代理: {proxy_url}")
             if logger:
                 logger.log_info(f"使用代理: {proxy_url}")
@@ -1664,6 +1467,18 @@ def main():
         else:
             browser = p.chromium.launch(headless=True, slow_mo=100)
         context = browser.new_context(storage_state=STATE_FILE if (use_state_cache and STATE_FILE.exists()) else None)
+
+        def close_browser():
+            """结束本次会话：CDP 共享模式下仅清理本次上下文，不关闭远程浏览器"""
+            try:
+                context.close()
+            except Exception:
+                pass
+            if not is_cdp_mode:
+                try:
+                    browser.close()
+                except Exception:
+                    pass
 
         # 屏蔽字体资源，减少 screenshot 等待字体加载导致的超时
         def _route_handler(route):
@@ -1698,8 +1513,7 @@ def main():
             print(f"[ERROR] {error_msg}")
             if logger:
                 logger.log_exception(type(e).__name__, str(e), traceback.format_exc())
-            update_failure_alert_state(False, error_msg, logger)
-            browser.close()
+            close_browser()
             return 1
 
         # 登录判断
@@ -1735,7 +1549,7 @@ def main():
                     logger.log_debug("等待登录完成，检查'账号信息'文本...")
                 
                 try:
-                    page.wait_for_selector("text=账号信息", timeout=10000)
+                    page.wait_for_selector("text=账号信息", timeout=45000)
                     if use_state_cache:
                         context.storage_state(path=STATE_FILE)
                     is_logged_in = True
@@ -1791,7 +1605,7 @@ def main():
                 page.fill("#username", username)
                 page.fill("#password", password)
                 page.click("#login")
-                page.wait_for_selector("text=账号信息", timeout=15000)
+                page.wait_for_selector("text=账号信息", timeout=45000)
                 if use_state_cache:
                     context.storage_state(path=STATE_FILE)
                 print("[SUCCESS] 二次登录成功")
@@ -1802,8 +1616,7 @@ def main():
                 print(f"[ERROR] {error_msg}")
                 if logger:
                     logger.log_exception(type(e).__name__, str(e), traceback.format_exc())
-                update_failure_alert_state(False, error_msg, logger)
-                browser.close()
+                close_browser()
                 return 1
 
         # 签到
@@ -2210,41 +2023,10 @@ def main():
                     if logger:
                         logger.log_error(f"截图保存失败（不影响主流程）: {e}")
 
-        # 邮件通知：按策略决定是否打扰
-        policy = get_notify_policy()
-        if final_success:
-            run_success = True
-            newly_signed = not was_already_signed
-
-            if policy == "all":
-                should_notify = True
-            elif policy == "change":
-                should_notify = newly_signed
-            else:
-                # none / failure_only：成功不发邮件
-                should_notify = False
-
-            if should_notify:
-                send_success_email(
-                    logger,
-                    before_traffic_bytes=before_traffic_bytes,
-                    reward_traffic_bytes=reward_traffic_bytes,
-                    after_traffic_bytes=after_traffic_bytes,
-                    account_name=username,
-                )
-            elif logger:
-                logger.log_debug(f"邮件策略 {policy}：签到成功不发送通知（新签到={newly_signed}）")
-        else:
-            suppress_fail_email = env_flag("SUPPRESS_FAIL_EMAIL")
-            if not suppress_fail_email:
-                send_failure_email(failure_reason, logger=logger, account_name=username)
-            elif logger:
-                logger.log_debug("中间轮次失败，按配置抑制失败邮件")
-
-        update_failure_alert_state(run_success, failure_reason, logger)
+        run_success = final_success
         
         print("[INFO] 脚本运行结束。")
-        browser.close()
+        close_browser()
 
         return 0 if run_success else 1
 

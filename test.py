@@ -60,10 +60,10 @@ def test_imports():
         return False
     
     try:
-        import zhipuai
-        print_result(True, "zhipuai 模块导入成功")
+        import openai
+        print_result(True, "openai 模块导入成功")
     except ImportError as e:
-        print_result(False, f"zhipuai 模块导入失败: {e}")
+        print_result(False, f"openai 模块导入失败: {e}")
         return False
     
     try:
@@ -135,11 +135,11 @@ def test_config_files():
         try:
             from dotenv import load_dotenv
             load_dotenv(env_file)
-            api_key = os.getenv("ZHIPU_API_KEY", "")
+            api_key = os.getenv("AI_API_KEY", "")
             if api_key and api_key != "your_api_key_here":
-                print_result(True, "ZHIPU_API_KEY 已配置")
+                print_result(True, "AI_API_KEY 已配置")
             else:
-                print_result(False, "ZHIPU_API_KEY 未配置或使用默认值")
+                print_result(False, "AI_API_KEY 未配置或使用默认值")
         except Exception as e:
             print_result(False, f"读取 .env 文件失败: {e}")
     else:
@@ -147,9 +147,15 @@ def test_config_files():
         if env_example.exists():
             print(f"  提示: 可以运行 'cp env.example .env' 创建配置文件")
     
-    # 检查 account.txt
+    # 检查账号配置（优先环境变量，其次 account.txt）
+    env_username = os.getenv("SAKURA_USERNAME", "").strip()
+    env_password = os.getenv("SAKURA_PASSWORD", "").strip()
     account_file = BASE_DIR / "account.txt"
-    if account_file.exists():
+    if env_username and env_password:
+        print_result(True, "账号已通过环境变量 SAKURA_USERNAME / SAKURA_PASSWORD 配置")
+    elif env_username or env_password:
+        print_result(False, "SAKURA_USERNAME 和 SAKURA_PASSWORD 需同时配置")
+    elif account_file.exists():
         print_result(True, "account.txt 文件存在")
         try:
             content = account_file.read_text(encoding="utf-8").strip()
@@ -161,7 +167,7 @@ def test_config_files():
         except Exception as e:
             print_result(False, f"读取 account.txt 失败: {e}")
     else:
-        print_result(False, "account.txt 文件不存在")
+        print_result(False, "未配置账号（需设置 SAKURA_USERNAME / SAKURA_PASSWORD 或提供 account.txt）")
     
     return True
 
@@ -212,17 +218,18 @@ def test_ai_service():
         # 检查环境变量
         from dotenv import load_dotenv
         load_dotenv()
-        api_key = os.getenv("ZHIPU_API_KEY", "")
+        api_key = os.getenv("AI_API_KEY", "")
         
         if not api_key or api_key == "your_api_key_here":
-            print_result(False, "ZHIPU_API_KEY 未配置，跳过AI服务初始化测试")
-            print("  提示: 请在 .env 文件中配置 ZHIPU_API_KEY")
+            print_result(False, "AI_API_KEY 未配置，跳过AI服务初始化测试")
+            print("  提示: 请在 .env 文件中配置 AI_API_KEY")
             return True  # 不算作失败，只是跳过
         
         # 尝试初始化（会实际连接API，但不会调用）
         try:
             ai_service = AIService()
             print_result(True, "AIService 初始化成功")
+            print_result(True, f"接口地址: {ai_service.base_url}")
             print_result(True, f"视觉模型: {ai_service.model_vision}")
             print_result(True, f"文本模型: {ai_service.model_text}")
             
@@ -249,9 +256,9 @@ def test_ai_service():
         traceback.print_exc()
         return False
 
-def test_zhipu_api():
-    """测试智谱AI API配置和可用性（实际调用API）"""
-    print_test_header("智谱AI API 测试")
+def test_ai_api():
+    """测试 OpenAI 兼容 AI API 配置和可用性（实际调用API，默认 Gemini）"""
+    print_test_header("OpenAI 兼容 AI API 测试")
     
     # 检查 .env 文件
     env_file = BASE_DIR / ".env"
@@ -264,9 +271,10 @@ def test_zhipu_api():
     load_dotenv(env_file)
     
     # 读取配置
-    api_key = os.getenv("ZHIPU_API_KEY")
-    model_vision = os.getenv("ZHIPU_MODEL_VISION", "glm-4.6v-flash")
-    model_text = os.getenv("ZHIPU_MODEL_TEXT", "glm-4.7-flash")
+    api_key = os.getenv("AI_API_KEY")
+    base_url = os.getenv("AI_BASE_URL", "").strip() or "https://generativelanguage.googleapis.com/v1beta/openai/"
+    model_vision = os.getenv("AI_MODEL_VISION", "gemini-3.8-flash")
+    model_text = os.getenv("AI_MODEL_TEXT", "gemini-3.8-flash")
     
     # 显示配置信息（隐藏敏感信息）
     if api_key and len(api_key) > 30:
@@ -276,22 +284,23 @@ def test_zhipu_api():
     
     print(f"  配置信息:")
     print(f"    API Key: {masked_key}")
+    print(f"    接口地址: {base_url}")
     print(f"    视觉模型: {model_vision}")
     print(f"    文本模型: {model_text}")
     
     # 检查 API Key
     if not api_key or api_key == "your_api_key_here":
-        print_result(False, "ZHIPU_API_KEY 未配置或使用了默认值")
-        print("  提示: 请前往 https://open.bigmodel.cn/ 获取 API Key")
+        print_result(False, "AI_API_KEY 未配置或使用了默认值")
+        print("  提示: 请前往 https://aistudio.google.com/apikey 获取 Gemini API Key")
         return True  # 不算作失败，只是跳过
     
     # 检查依赖库
     try:
-        from zhipuai import ZhipuAI
-        print_result(True, "zhipuai 库已安装")
+        from openai import OpenAI
+        print_result(True, "openai 库已安装")
     except ImportError:
-        print_result(False, "未安装 zhipuai 库")
-        print("  提示: 请运行 pip install zhipuai>=2.0.0")
+        print_result(False, "未安装 openai 库")
+        print("  提示: 请运行 pip install openai>=1.0.0")
         return False
     
     try:
@@ -305,7 +314,7 @@ def test_zhipu_api():
     
     # 初始化客户端
     try:
-        client = ZhipuAI(api_key=api_key)
+        client = OpenAI(api_key=api_key, base_url=base_url)
         print_result(True, "客户端初始化成功")
     except Exception as e:
         print_result(False, f"客户端初始化失败: {e}")
@@ -389,7 +398,7 @@ def test_zhipu_api():
         if "401" in str(e) or "authentication" in str(e).lower():
             print("  提示: API Key 可能无效或已过期")
         elif "model" in str(e).lower():
-            print("  提示: 模型名称可能不正确，请检查 ZHIPU_MODEL_VISION（如 glm-4.6v-flash）")
+            print("  提示: 模型名称可能不正确，请检查 AI_MODEL_VISION（如 gemini-3.8-flash）")
         elif "quota" in str(e).lower() or "balance" in str(e).lower():
             print("  提示: API 配额可能已用完")
         return False
@@ -498,7 +507,7 @@ def test_dependencies():
         
         required_packages = {
             "playwright": "playwright",
-            "zhipuai": "zhipuai",
+            "openai": "openai",
             "pillow": "PIL",
             "python-dotenv": "dotenv"
         }
@@ -546,7 +555,7 @@ def main():
         ("配置文件", test_config_files),
         ("日志模块", test_logger),
         ("AI服务模块", test_ai_service),
-        ("智谱AI API", test_zhipu_api),
+        ("OpenAI 兼容 AI API", test_ai_api),
         ("定时脚本", test_scheduled_script),
         ("依赖检查", test_dependencies),
     ]
