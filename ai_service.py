@@ -1,5 +1,4 @@
 import base64
-import json
 import re
 import os
 import time
@@ -12,33 +11,16 @@ load_dotenv()
 
 # 默认使用 Gemini 的 OpenAI 兼容端点，可通过 AI_BASE_URL 切换任意兼容服务
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+DEFAULT_MODEL = "gemini-flash-lite-latest"
+DEFAULT_TIMEOUT_SECONDS = 60.0
+DEFAULT_CALL_MAX_RETRIES = 2
+DEFAULT_CELL_WORKERS = 3
 
 # 题目名称中常见的前缀噪声（模型偶尔会返回整句话）
 _TARGET_PREFIX_PATTERN = re.compile(
     r'^(图中是|图中的|图片中是|图片中的|图片里是|图片里的|这张图片?是|这是|该图是|答案是|物体名称是|名称是)'
 )
 _TARGET_QUANTIFIER_PATTERN = re.compile(r'^(一个|一只|一张|一把|一条|一台|一辆|一双|一部|一副)')
-
-# 触发切换备用模型的错误特征：429（限流）、503（服务不可用）、1305（模型繁忙）等
-_BUSY_ERROR_KEYWORDS = (
-    "429", "503", "1305", "rate limit", "too many requests", "overload",
-    "resource_exhausted", "unavailable", "繁忙", "限流",
-)
-
-
-def is_model_busy_error(err):
-    """判断异常是否为限流/模型繁忙类错误（这类错误重试主模型没用，换模型更快）"""
-    parts = [str(err)]
-    for attr in ("status_code", "code"):
-        value = getattr(err, attr, None)
-        if value is not None:
-            parts.append(str(value))
-    body = getattr(err, "body", None)
-    if isinstance(body, dict):
-        parts.append(json.dumps(body, ensure_ascii=False))
-    text = " ".join(parts).lower()
-    return any(keyword in text for keyword in _BUSY_ERROR_KEYWORDS)
-
 
 def clean_target_name(text):
     """把模型返回的题目文本收敛成一个干净的物体名称"""
@@ -64,25 +46,11 @@ class AIService:
         """初始化AI服务，从环境变量读取配置"""
         self.api_key = os.getenv("AI_API_KEY", "").strip()
         self.base_url = os.getenv("AI_BASE_URL", "").strip() or DEFAULT_BASE_URL
-        self.model_vision = os.getenv("AI_MODEL_VISION", "gemini-3.8-flash")
-        # 视觉备用模型：主模型限流/繁忙（429、503 等）时自动切换
-        self.model_vision_fallback = os.getenv("AI_MODEL_VISION_FALLBACK", "gemini-3.5-flash-lite")
-        self.model_text = os.getenv("AI_MODEL_TEXT", "gemini-3.8-flash")
-
-        try:
-            self.max_retries = max(0, int(os.getenv("AI_CALL_MAX_RETRIES", "2").strip()))
-        except Exception:
-            self.max_retries = 2
-
-        try:
-            self.cell_workers = max(1, int(os.getenv("AI_CELL_WORKERS", "3").strip()))
-        except Exception:
-            self.cell_workers = 3
-
-        try:
-            self.timeout = max(1.0, float(os.getenv("AI_TIMEOUT_SECONDS", "60").strip()))
-        except Exception:
-            self.timeout = 60.0
+        # 视觉模型同时支持文本，图片识别和语义裁决统一使用同一个模型
+        self.model = (os.getenv("AI_MODEL_VISION", "").strip() or DEFAULT_MODEL)
+        self.max_retries = DEFAULT_CALL_MAX_RETRIES
+        self.cell_workers = DEFAULT_CELL_WORKERS
+        self.timeout = DEFAULT_TIMEOUT_SECONDS
 
         if not self.api_key:
             raise ValueError("未找到 AI_API_KEY 环境变量，请在 .env 文件中配置")
@@ -95,34 +63,19 @@ class AIService:
         )
 
     # ---------------- 基础调用 ----------------
-    def _chat(self, model, messages, fallback_model=None):
-        """带重试的对话调用，返回纯文本；失败返回空串。
-
-        主模型遇到限流/模型繁忙（429、503 等）时不再空转重试，立即切备用模型；
-        其它错误在主模型重试耗尽后也会兜底切到备用模型。
-        """
-        models = [model]
-        if fallback_model and fallback_model != model:
-            models.append(fallback_model)
-
+    def _chat(self, model, messages):
+        """带重试的对话调用，返回纯文本；失败返回空串。"""
         last_error = None
-        for index, current_model in enumerate(models):
-            has_fallback = index + 1 < len(models)
-            for i in range(self.max_retries + 1):
-                try:
-                    response = self.client.chat.completions.create(model=current_model, messages=messages)
-                    if index > 0:
-                        print(f"[INFO] 备用模型 {current_model} 调用成功")
-                    return (response.choices[0].message.content or "").strip()
-                except Exception as e:
-                    last_error = e
-                    print(f"[WARNING] AI 调用失败 {i + 1}/{self.max_retries + 1} "
-                          f"({current_model}): {e}")
-                    if has_fallback and is_model_busy_error(e):
-                        print(f"[WARNING] {current_model} 限流/模型繁忙，切换备用模型: {models[index + 1]}")
-                        break
-                    if i < self.max_retries:
-                        time.sleep(1.5 * (i + 1))
+        for i in range(self.max_retries + 1):
+            try:
+                response = self.client.chat.completions.create(model=model, messages=messages)
+                return (response.choices[0].message.content or "").strip()
+            except Exception as e:
+                last_error = e
+                print(f"[WARNING] AI 调用失败 {i + 1}/{self.max_retries + 1} "
+                      f"({model}): {e}")
+                if i < self.max_retries:
+                    time.sleep(1.5 * (i + 1))
 
         print(f"[ERROR] AI API 调用失败 ({model}): {last_error}")
         return ""
@@ -152,9 +105,8 @@ class AIService:
             content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
 
         return self._chat(
-            self.model_vision,
+            self.model,
             [{"role": "user", "content": content}],
-            fallback_model=self.model_vision_fallback,
         )
 
     # ---------------- 九宫格识别 ----------------
@@ -247,7 +199,8 @@ class AIService:
 
         print(f"[Debug] 正在进行语义裁决，描述列表：\n{items_text}")
 
-        content = self._chat(self.model_text, [{"role": "user", "content": prompt}])
+        # 同一个视觉模型也支持文本输入，用于语义裁决
+        content = self._chat(self.model, [{"role": "user", "content": prompt}])
         print(f"[AI] 语义裁决原始输出: {content}")
         parsed = self.safe_parse_json(content)
         return parsed if isinstance(parsed, list) else []

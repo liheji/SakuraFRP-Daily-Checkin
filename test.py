@@ -230,8 +230,7 @@ def test_ai_service():
             ai_service = AIService()
             print_result(True, "AIService 初始化成功")
             print_result(True, f"接口地址: {ai_service.base_url}")
-            print_result(True, f"视觉模型: {ai_service.model_vision}")
-            print_result(True, f"文本模型: {ai_service.model_text}")
+            print_result(True, f"统一模型: {ai_service.model}")
             
             # 测试JSON解析功能（不需要API调用）
             test_json = '["猫", "狗", "汽车"]'
@@ -273,8 +272,7 @@ def test_ai_api():
     # 读取配置
     api_key = os.getenv("AI_API_KEY")
     base_url = os.getenv("AI_BASE_URL", "").strip() or "https://generativelanguage.googleapis.com/v1beta/openai/"
-    model_vision = os.getenv("AI_MODEL_VISION", "gemini-3.8-flash")
-    model_text = os.getenv("AI_MODEL_TEXT", "gemini-3.8-flash")
+    model_vision = os.getenv("AI_MODEL_VISION", "gemini-flash-lite-latest")
     
     # 显示配置信息（隐藏敏感信息）
     if api_key and len(api_key) > 30:
@@ -285,8 +283,7 @@ def test_ai_api():
     print(f"  配置信息:")
     print(f"    API Key: {masked_key}")
     print(f"    接口地址: {base_url}")
-    print(f"    视觉模型: {model_vision}")
-    print(f"    文本模型: {model_text}")
+    print(f"    模型: {model_vision}")
     
     # 检查 API Key
     if not api_key or api_key == "your_api_key_here":
@@ -320,11 +317,11 @@ def test_ai_api():
         print_result(False, f"客户端初始化失败: {e}")
         return False
     
-    # 测试文本模型
-    print(f"\n  测试文本模型: {model_text}")
+    # 测试文本输入（与视觉识别共用同一个模型）
+    print(f"\n  测试文本输入: {model_vision}")
     try:
         response = client.chat.completions.create(
-            model=model_text,
+            model=model_vision,
             messages=[
                 {"role": "user", "content": "你好，请回复'测试成功'"}
             ],
@@ -333,13 +330,13 @@ def test_ai_api():
         
         if response and response.choices:
             content = response.choices[0].message.content
-            print_result(True, f"文本模型测试成功 - {content}")
+            print_result(True, f"文本输入测试成功 - {content}")
         else:
-            print_result(False, "文本模型返回了空响应")
+            print_result(False, "文本输入返回了空响应")
             return False
             
     except Exception as e:
-        print_result(False, f"文本模型测试失败: {e}")
+        print_result(False, f"文本输入测试失败: {e}")
         if "401" in str(e) or "authentication" in str(e).lower():
             print("  提示: API Key 可能无效或已过期")
         elif "model" in str(e).lower():
@@ -348,8 +345,8 @@ def test_ai_api():
             print("  提示: API 配额可能已用完")
         return False
     
-    # 测试视觉模型
-    print(f"\n  测试视觉模型: {model_vision}")
+    # 测试视觉输入
+    print(f"\n  测试视觉输入: {model_vision}")
     try:
         # 创建一个简单的测试图片（100x100 白色背景，中间有黑色方块）
         test_image = Image.new('RGB', (100, 100), color='white')
@@ -388,17 +385,17 @@ def test_ai_api():
         
         if response and response.choices:
             content = response.choices[0].message.content
-            print_result(True, f"视觉模型测试成功 - {content[:50]}...")
+            print_result(True, f"视觉输入测试成功 - {content[:50]}...")
         else:
-            print_result(False, "视觉模型返回了空响应")
+            print_result(False, "视觉输入返回了空响应")
             return False
             
     except Exception as e:
-        print_result(False, f"视觉模型测试失败: {e}")
+        print_result(False, f"视觉输入测试失败: {e}")
         if "401" in str(e) or "authentication" in str(e).lower():
             print("  提示: API Key 可能无效或已过期")
         elif "model" in str(e).lower():
-            print("  提示: 模型名称可能不正确，请检查 AI_MODEL_VISION（如 gemini-3.8-flash）")
+            print("  提示: 模型名称可能不正确，请检查 AI_MODEL_VISION（如 gemini-flash-lite-latest）")
         elif "quota" in str(e).lower() or "balance" in str(e).lower():
             print("  提示: API 配额可能已用完")
         return False
