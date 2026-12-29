@@ -5,7 +5,7 @@
 spec_version: v1
 id: sakurafrp-daily-checkin
 name: SakuraFRP 每日自动签到
-version: 1.1.1
+version: 1.1.2
 author: liheji
 category: 福利签到
 template:
@@ -33,10 +33,17 @@ sources:
     target_path: main
 setup:
   check: |
-    mise exec {mise_languages} -- "{app_dir}/main/.venv/bin/python" -c "import sys, openai, playwright, PIL, dotenv, pytweening, numpy, captcha_recognizer; assert sys.version_info >= (3, 12)"
+    mise exec {mise_languages} -- "{app_dir}/main/.venv/bin/python" -c "import sys, openai, playwright, PIL, dotenv, pytweening, numpy, captcha_recognizer; assert sys.version_info >= (3, 12)" && { ! ldd "{app_dir}/main/.venv/lib/python3.12/site-packages/playwright/driver/node" 2>/dev/null | grep -q "not found"; }
   install: |
     set -e
     mise install {mise_languages}
+    if ! ldconfig -p 2>/dev/null | grep -q 'libatomic.so.1'; then
+      if command -v apt-get >/dev/null 2>&1; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -qq
+        apt-get install -y --no-install-recommends libatomic1
+      fi
+    fi
     cd "{app_dir}/main"
     rm -rf .venv
     mise exec {mise_languages} -- python -m venv .venv
