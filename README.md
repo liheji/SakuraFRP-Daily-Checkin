@@ -25,6 +25,7 @@
 ├── run_checkin.sh           # 本地/服务器外层重试脚本
 ├── generate_random_time.sh  # 本地随机时刻生成脚本
 ├── run_scheduled.sh         # 本地定时启动脚本
+├── system-packages.txt      # 系统包依赖（Debian/Ubuntu，安装 App 时由面板自动安装）
 └── test.py                  # 自检脚本
 ```
 
@@ -58,7 +59,7 @@ https://raw.githubusercontent.com/liheji/SakuraFRP-Daily-Checkin/baihu/app.yaml
 
 - `template.mise_languages` 声明 `python@3.12`（3.12.x 版本前缀，Mise 自动匹配已安装的 3.12.x，例如 3.12.16），应用安装时由面板集成 Mise 自动安装/复用该 Python 运行时，并同步为任务的 `languages` 依赖
 - `setup.check` 要求 Python 版本 `>= 3.12`，同时校验 `requirements.txt` 中的依赖可导入
-- `setup.install` 会在 Debian/Ubuntu 容器中自动补装 `libatomic1`，避免 Playwright 自带 Node 驱动缺少 `libatomic.so.1` 而启动失败
+- `setup.install` 会读取 `system-packages.txt`，在 Debian/Ubuntu 容器中自动安装缺失的系统包（当前为 `libatomic1`，避免 Playwright 自带 Node 驱动缺少 `libatomic.so.1` 而启动失败）
 - `setup.install` 使用 Mise 的 Python 3.12 重建 `.venv` 并安装 `requirements.txt`
 - `setup.install` 默认使用阿里云 PyPI 镜像，失败时自动回退清华镜像（容器内直连 `pypi.org` 可能超时）
 - 安装阶段不会执行 `playwright install`

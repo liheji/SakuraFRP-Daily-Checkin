@@ -5,7 +5,7 @@
 spec_version: v1
 id: sakurafrp-daily-checkin
 name: SakuraFRP 每日自动签到
-version: 1.1.2
+version: 1.1.3
 author: liheji
 category: 福利签到
 template:
@@ -37,11 +37,20 @@ setup:
   install: |
     set -e
     mise install {mise_languages}
-    if ! ldconfig -p 2>/dev/null | grep -q 'libatomic.so.1'; then
+    if [ -f "{app_dir}/main/system-packages.txt" ]; then
+      SYSTEM_PACKAGES=$(grep -vE '^[[:space:]]*(#|$)' "{app_dir}/main/system-packages.txt" | tr '\n' ' ')
+      MISSING_PACKAGES=""
       if command -v apt-get >/dev/null 2>&1; then
+        for pkg in $SYSTEM_PACKAGES; do
+          if ! dpkg -s "$pkg" >/dev/null 2>&1; then
+            MISSING_PACKAGES="$MISSING_PACKAGES $pkg"
+          fi
+        done
+      fi
+      if [ -n "$MISSING_PACKAGES" ]; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
-        apt-get install -y --no-install-recommends libatomic1
+        apt-get install -y --no-install-recommends $MISSING_PACKAGES
       fi
     fi
     cd "{app_dir}/main"

@@ -1,0 +1,3 @@
+# Debian/Ubuntu system packages required by the app runtime.
+# Playwright's bundled Node driver requires libatomic.so.1.
+libatomic1
