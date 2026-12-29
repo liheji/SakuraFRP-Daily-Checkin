@@ -48,9 +48,18 @@ class AIService:
         self.base_url = os.getenv("AI_BASE_URL", "").strip() or DEFAULT_BASE_URL
         # 视觉模型同时支持文本，图片识别和语义裁决统一使用同一个模型
         self.model = (os.getenv("AI_MODEL_VISION", "").strip() or DEFAULT_MODEL)
-        self.max_retries = DEFAULT_CALL_MAX_RETRIES
-        self.cell_workers = DEFAULT_CELL_WORKERS
-        self.timeout = DEFAULT_TIMEOUT_SECONDS
+        try:
+            self.max_retries = max(0, int(os.getenv("AI_CALL_MAX_RETRIES", str(DEFAULT_CALL_MAX_RETRIES)).strip()))
+        except Exception:
+            self.max_retries = DEFAULT_CALL_MAX_RETRIES
+        try:
+            self.cell_workers = max(1, int(os.getenv("AI_CELL_WORKERS", str(DEFAULT_CELL_WORKERS)).strip()))
+        except Exception:
+            self.cell_workers = DEFAULT_CELL_WORKERS
+        try:
+            self.timeout = max(1.0, float(os.getenv("AI_TIMEOUT_SECONDS", str(DEFAULT_TIMEOUT_SECONDS)).strip()))
+        except Exception:
+            self.timeout = DEFAULT_TIMEOUT_SECONDS
 
         if not self.api_key:
             raise ValueError("未找到 AI_API_KEY 环境变量，请在 .env 文件中配置")

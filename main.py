@@ -29,6 +29,7 @@ domain = "www.natfrp.com"
 target_url = f"https://{domain}/user/"
 
 ACCOUNT_FILE = BASE_DIR / "account.txt"  
+STATE_FILE = BASE_DIR / "state.json"
 SUCCESS_SCREENSHOT = BASE_DIR / "checkin.png"
 
 ALREADY_SIGNED_TEXT = "今日已签到"
@@ -36,6 +37,11 @@ LEGACY_ALREADY_SIGNED_TEXT = "今天已经签到过啦"
 SIGNED_ANCESTOR_LEVELS = 3                
 
 # ---------------- 工具函数 ----------------
+def env_flag(name, default="false"):
+    """读取布尔型环境变量"""
+    return os.getenv(name, default).strip().lower() in ("1", "true", "yes", "on")
+
+
 def load_file_content(path: Path):
     if not path.exists():
         raise FileNotFoundError(f"文件不存在: {path}")
@@ -1430,6 +1436,9 @@ def main():
         return 1
 
     with sync_playwright() as p:
+        # 默认不复用 state.json；需要时可通过可选环境变量 USE_STATE_CACHE=true 开启
+        use_state_cache = env_flag("USE_STATE_CACHE")
+
         # 从环境变量读取代理配置（可选）
         proxy_url = os.getenv("HTTP_PROXY") or os.getenv("http_proxy")
         # 远程浏览器 CDP 地址（可选，如 Browserless / 开启远程调试的 Chromium）
@@ -1457,8 +1466,7 @@ def main():
             )
         else:
             browser = p.chromium.launch(headless=True, slow_mo=100)
-        # 每次运行使用全新的浏览器上下文，避免历史登录态导致账号或签到状态错读
-        context = browser.new_context()
+        context = browser.new_context(storage_state=STATE_FILE if (use_state_cache and STATE_FILE.exists()) else None)
 
         def close_browser():
             """结束本次会话：CDP 共享模式下仅清理本次上下文，不关闭远程浏览器"""
@@ -1542,6 +1550,8 @@ def main():
                 
                 try:
                     page.wait_for_selector("text=账号信息", timeout=45000)
+                    if use_state_cache:
+                        context.storage_state(path=STATE_FILE)
                     is_logged_in = True
                     print("[SUCCESS] 登录成功")
                     if logger:
@@ -1596,6 +1606,8 @@ def main():
                 page.fill("#password", password)
                 page.click("#login")
                 page.wait_for_selector("text=账号信息", timeout=45000)
+                if use_state_cache:
+                    context.storage_state(path=STATE_FILE)
                 print("[SUCCESS] 二次登录成功")
                 if logger:
                     logger.log_info("二次登录成功")
@@ -1779,8 +1791,15 @@ def main():
                         base_attempts = 2
                         print("[DEBUG] 验证码未出现，再尝试检测2次...")
 
-                    # 验证码场景固定追加 2 次额外重试轮
-                    extra_attempts = 2 if captcha_appeared else 0
+                    # 额外重试轮（默认开启，仅在验证码场景生效）；可通过可选环境变量调整
+                    extra_attempts = 0
+                    if captcha_appeared:
+                        extra_enabled = env_flag("CAPTCHA_EXTRA_ROUND_ENABLED", "true")
+                        if extra_enabled:
+                            try:
+                                extra_attempts = max(0, int(os.getenv("CAPTCHA_EXTRA_ROUND_ATTEMPTS", "2").strip()))
+                            except Exception:
+                                extra_attempts = 2
 
                     max_attempts = base_attempts + extra_attempts
 

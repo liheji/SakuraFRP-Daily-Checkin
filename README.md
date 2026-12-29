@@ -80,15 +80,20 @@ https://raw.githubusercontent.com/liheji/SakuraFRP-Daily-Checkin/baihu/app.yaml
 | `AI_MODEL_VISION` | `gemini-flash-lite-latest` | 统一模型，同时用于验证码图片识别和文本语义裁决 |
 | `BROWSER_CDP_URL` | 无（必填） | 远程 Chromium CDP 地址，例如 `http://192.168.5.60:9222`；CDP 模式下忽略 `HTTP_PROXY` |
 
-以下参数已内置为固定默认值，不再作为环境变量声明，也不需要写入 BH 面板：
+### 2.3 可选高级环境变量（不会由 BH 自动创建）
 
-- 单次 AI 请求超时：60 秒
-- AI 调用失败重试次数：2 次
-- 九宫格逐格识别并发数：3
-- 登录态缓存：不复用 `state.json`，每次使用全新浏览器上下文
-- 验证码额外重试轮：验证码场景固定追加 2 次
+以下变量**不写入 BH 面板的 `env_schema`**，安装 App 时不会自动出现在环境变量列表中；不配置时使用代码默认值。只有确实需要覆盖默认行为时，才手动在 `.env` 或运行环境中设置：
 
-### 2.3 推荐远程浏览器：jlesage/chromium
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `AI_TIMEOUT_SECONDS` | `60` | 单次 AI 请求超时秒数 |
+| `AI_CALL_MAX_RETRIES` | `2` | AI 调用失败重试次数 |
+| `AI_CELL_WORKERS` | `3` | 九宫格逐格识别并发数 |
+| `USE_STATE_CACHE` | `false` | 是否复用 `state.json` 登录态；默认不复用，每次使用全新浏览器上下文 |
+| `CAPTCHA_EXTRA_ROUND_ENABLED` | `true` | 验证码基础尝试失败后是否追加额外重试轮 |
+| `CAPTCHA_EXTRA_ROUND_ATTEMPTS` | `2` | 额外重试轮追加的尝试次数 |
+
+### 2.4 推荐远程浏览器：jlesage/chromium
 
 推荐使用 [jlesage/chromium](https://github.com/jlesage/docker-chromium) 作为远程浏览器。它自带 Web 界面和 VNC，可通过环境变量开启 Chromium CDP 远程调试端口，适配本项目的 `BROWSER_CDP_URL` 模式；不需要在白虎容器中安装 Chromium。
 
@@ -177,7 +182,7 @@ python main.py --both
 - 容器无法直连 `generativelanguage.googleapis.com` 时，将 `AI_BASE_URL` 改为可访问的中转/代理地址，并保留末尾 `/v1` 或 `/v1beta/openai/` 格式
 - 返回 401/403 时检查 `AI_API_KEY`
 - 模型名不可用时修改 `AI_MODEL_VISION`，默认值为 `gemini-flash-lite-latest`
-- 单次请求超时为 60 秒、失败重试 2 次，均为代码内置固定值
+- `AI_TIMEOUT_SECONDS` / `AI_CALL_MAX_RETRIES` 默认分别为 60 秒和 2 次；通常无需配置
 
 ### 5.2 远程浏览器连接失败
 
@@ -190,7 +195,7 @@ python main.py --both
 ### 5.3 验证码连续失败
 
 - 检查 AI 接口配额与 `AI_MODEL_VISION` 模型可用性
-- 默认会在基础尝试后追加 2 次验证码重试；查看面板任务日志中的 `[AI]` 输出定位原因
+- 默认会在基础尝试后追加 2 次验证码重试；可通过可选变量 `CAPTCHA_EXTRA_ROUND_ENABLED` / `CAPTCHA_EXTRA_ROUND_ATTEMPTS` 调整，查看面板任务日志中的 `[AI]` 输出定位原因
 
 ## 6. 安全建议
 
